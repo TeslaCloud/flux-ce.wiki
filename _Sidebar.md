@@ -1,11 +1,14 @@
 # General
+General documentation
 [Getting Started](#)
 [Configuring](#)
 [Database Setup](#)
 
 # API Docs
-## ActiveRecord
+Developer documentation
+
+### ActiveRecord
 [AR Quick Start](#)
 
-## Schemas
+### Schemas
 [Creating a Schema](#)
