@@ -2,7 +2,9 @@
 General documentation
 
 [Getting Started](https://github.com/TeslaCloud/Flux/wiki/Getting-Started)
+
 [Configuring](https://github.com/TeslaCloud/Flux/wiki/Configuring)
+
 [Database Setup](https://github.com/TeslaCloud/Flux/wiki/Setting-up-a-Database)
 
 # API Docs
