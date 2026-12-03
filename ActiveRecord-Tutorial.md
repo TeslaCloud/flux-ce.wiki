@@ -275,7 +275,7 @@ Bounty:find(12):expect(function(bounty)
   end
 
   print(bounty.reason..' pays '..bounty.reward)
-end):fetch()
+end):load()
 ```
 
 ```lua
@@ -283,14 +283,24 @@ Bounty:where('character_id', 1):get(function(bounties)
   for _, bounty in ipairs(bounties) do
     print('#'..bounty.id, bounty.reason, bounty.reward)
   end
-end):fetch()
+end):load()
 ```
 
 - **Which rows.** `find(id)` is the row with that id. `where(column, value)` is every row in which the column has that value. More ways follow in [Conditions and ordering](#conditions-and-ordering).
 - **What to do with them.** `expect` is for one record: its function gets the first record that matches, or `nil` when there is none. `get` is for a list: its function gets a list of records, which is empty when there is none.
-- **Send it.** `fetch()` sends the query. Without it nothing happens at all: no query, no callback, no error.
+- **Send it.** `load()` sends the query. Without it nothing happens at all: no query, no callback, no error.
 
-Some shortcuts: `Bounty:find_by('reason', text)` is the first row with that value in the column, `Bounty:first()` and `Bounty:last()` are the rows with the lowest and the highest id, and `Bounty:all()` is every row, ordered by id. `find` and `find_by` also take the `expect` function as their last argument, as in `Bounty:find(12, function(bounty) ... end):fetch()`. All of them still need `fetch()`.
+Some shortcuts: `Bounty:find_by('reason', text)` is the first row with that value in the column, `Bounty:first()` and `Bounty:last()` are the rows with the lowest and the highest id, and `Bounty:all()` is every row, ordered by id. `find` and `find_by` also take the `expect` function as their last argument, as in `Bounty:find(12, function(bounty) ... end):load()`. All of them still need `load()`.
+
+Every column also has a finder of its own, named `find_by_` and the column:
+
+```lua
+Bounty:find_by_character_id(1, function(bounty)
+  print(bounty and bounty.reason or 'There is no bounty on character 1')
+end):load()
+```
+
+`Bounty:find_by_character_id(1, ...)` is `Bounty:find_by('character_id', 1, ...)`: one record, the first that matches, or `nil`, and it needs `load()` like the others. The model gets these finders as soon as the server knows its table: when it has read the database at startup, after a migration, and when a code refresh defines the model again. Until the first of these they are missing, while `find_by` works at any time.
 
 Every query builds new objects. If you load bounty 12 twice, you hold two different Lua tables that stand for the same row, and a change to one does not show in the other.
 
@@ -305,7 +315,7 @@ print('1: before the query')
 
 Bounty:where('character_id', 1):get(function(bounties)
   print('the callback, with '..#bounties..' bounties')
-end):fetch()
+end):load()
 
 print('2: after the query')
 ```
@@ -317,7 +327,7 @@ On PostgreSQL and MySQL it prints `1`, then `2`, then the callback. On SQLite it
 
 What this means for your code:
 
-**Everything that needs the result goes inside the callback.** This function returns the right number on SQLite and always 0 on a database server, because `return count` runs before the callback has set it:
+**Everything that needs the result goes inside the callback.** `count` asks the database how many rows match and calls its function with the number; it is sent at once and needs no `load()`. This function returns the right number on SQLite and always 0 on a database server, because `return count` runs before the callback has set it:
 
 ```lua
 --- Returns the number of bounties on a character.
@@ -326,9 +336,9 @@ What this means for your code:
 function Bounties:count_on(character_id)
   local count = 0
 
-  Bounty:where('character_id', character_id):get(function(bounties)
-    count = #bounties
-  end):fetch()
+  Bounty:where('character_id', character_id):count(function(amount)
+    count = amount
+  end)
 
   return count
 end
@@ -341,9 +351,9 @@ end
 -- @param character_id [Number]
 -- @param callback [Function called with the number of bounties]
 function Bounties:count_on(character_id, callback)
-  Bounty:where('character_id', character_id):get(function(bounties)
-    callback(#bounties)
-  end):fetch()
+  Bounty:where('character_id', character_id):count(function(amount)
+    callback(amount)
+  end)
 end
 ```
 
@@ -358,11 +368,11 @@ The last point is how you load something for a player. The Characters plugin run
 -- @param owner [Player]
 -- @param character [Character]
 function Bounties:PostLoadCharacter(owner, character)
-  Bounty:where('character_id', character.id):get(function(bounties)
-    if !IsValid(owner) or #bounties == 0 then return end
+  Bounty:where('character_id', character.id):count(function(amount)
+    if !IsValid(owner) or amount == 0 then return end
 
-    owner:notify('notification.bounties.wanted', { count = #bounties })
-  end):fetch()
+    owner:notify('notification.bounties.wanted', { count = amount })
+  end)
 end
 ```
 
@@ -442,7 +452,7 @@ Bounty:where('hunter_id', nil):order('reward', 'desc'):limit(10):get(function(bo
   for place, bounty in ipairs(bounties) do
     print(place..'. '..bounty.reason..' ('..bounty.reward..')')
   end
-end):fetch()
+end):load()
 ```
 
 ### NULL and ActiveRecord.null
@@ -454,14 +464,14 @@ There is one place where `nil` cannot do the job: inside a Lua table, because a 
 ```lua
 Bounty:where({ character_id = 1, hunter_id = ActiveRecord.null }):get(function(bounties)
   print(#bounties..' open bounties on character 1')
-end):fetch()
+end):load()
 ```
 
 With it the hook handler from the last section can count only the open bounties: replace its `where('character_id', character.id)` with `where({ character_id = character.id, hunter_id = ActiveRecord.null })`.
 
 Two consequences:
 
-- A `nil` in a condition map removes that condition, and the query matches more rows than you meant. `where({ character_id = some_id, hunter_id = ActiveRecord.null })` with a `some_id` that is `nil` matches the open bounties of every character. Check an id before you put it into a map.
+- A `nil` in a condition map removes that condition, and the query matches more rows than you meant. Lua does not keep a key whose value is `nil`, so ActiveRecord cannot notice it; only a map that ends up with no keys at all raises an error. `where({ character_id = some_id, hunter_id = ActiveRecord.null })` with a `some_id` that is `nil` matches the open bounties of every character. Check an id before you put it into a map.
 - NULL is not smaller, larger or equal to anything. `where('expires_at < ?', to_datetime(os.time()))` finds the bounties that have expired and leaves out the ones without an expiry time, which is what you want here; in other cases it is a surprise.
 
 ## Relations and preload
@@ -528,7 +538,7 @@ Relations are loaded only when you ask for them. A plain query loads the rows of
 ```lua
 Bounty:find(12):expect(function(bounty)
   print(bounty.bounty_pledges, bounty.character)
-end):fetch()
+end):load()
 ```
 
 This prints `nil nil`. Name the relations with `preload` and they are there:
@@ -542,7 +552,7 @@ Bounty:find(12):preload('bounty_pledges', 'character'):expect(function(bounty)
   for _, pledge in ipairs(bounty.bounty_pledges) do
     print('  character #'..pledge.character_id..' has pledged '..pledge.amount)
   end
-end):fetch()
+end):load()
 ```
 
 The rule exists because loading is not free. Each relation costs one more query, for all the records of the result together and not one per record, and most code needs none of them. So you say what you need, and a field that is `nil` tells you that it was not loaded. A `has_many` that was loaded and has no rows is an empty list, not `nil`.
@@ -556,7 +566,7 @@ Bounty:where('hunter_id', nil):preload({ bounty_pledges = { 'character' } }):get
       print(pledge.character.name..' has pledged '..pledge.amount..' to bounty #'..bounty.id)
     end
   end
-end):fetch()
+end):load()
 ```
 
 For a record that you already hold, `bounty:load_relations('bounty_pledges', function() ... end)` loads the relation and then calls the function. A name that is not a relation of the model is a Lua error at the `preload` call, such as `Bounty has no relation named 'pledges'`.
@@ -609,38 +619,81 @@ A **validation** is a check that a record must pass before `save` sends anything
 
 ```lua
 Bounty:validates('character_id', { presence = true })
-Bounty:validates('reason', { presence = true })
-Bounty:validates('reason', { max_length = 120 })
+Bounty:validates('reason', { presence = true, length = { maximum = 120 } })
+Bounty:validates('reward', { numericality = { only_integer = true, greater_than_or_equal_to = 0 } })
 ```
 
-A record that fails is not written. The callback of `save` gets `false` and a text such as `reason failed the presence validation`, and the console prints which model and column failed.
+A record that fails is not written. The callback of `save` gets `false` and a text such as `reason failed the presence validation`, and the console prints which model and column failed. Inside a [transaction](#transactions) it also makes the transaction roll back.
 
-| Validation | The record passes when |
-|---|---|
-| `presence = true` | the field is not `nil` |
-| `min_length = n`, `max_length = n` | the field is a string of at least, at most n characters |
-| `format = pattern` | the field matches the Lua pattern |
-| `uniqueness = true` | no other row has the same value in the column; it ignores case unless `case_sensitive = true` is given as well |
+The validations of a column run one after another, and the first that fails is the one reported. Their order is fixed, whatever order you write them in: `presence` and `absence`, then `length`, `min_length`, `max_length`, `numericality`, `comparison`, `inclusion`, `exclusion`, `format` and `uniqueness`, then your own in the order in which they were added. A missing reason is therefore always reported as `presence`. The columns are checked in the order of their first `validates` call.
 
-The two validations of `reason` are in two calls on purpose. The validations of one call run in no fixed order, and the length checks also fail for a field that is `nil`; with separate calls a missing reason is always reported as `presence`.
+| Validation | The record passes when | Example |
+|---|---|---|
+| `presence = true` | the field is not `nil` | `validates('reason', { presence = true })` |
+| `absence = true` | the field is `nil` | `validates('hunter_id', { absence = true })` on a model whose rows must leave it empty |
+| `length = { minimum = a, maximum = b }`, also `is = n` and `within = { a, b }` | the text has that many characters, a list that many elements; `nil` counts as 0 | `validates('reason', { length = { within = { 3, 120 } } })` |
+| `min_length = n`, `max_length = n` | the same as `length` with one bound | `validates('reason', { min_length = 3 })` |
+| `numericality = true`, or a table of conditions: `only_integer`, `greater_than`, `greater_than_or_equal_to`, `equal_to`, `less_than`, `less_than_or_equal_to`, `other_than`, `odd`, `even`, `within` | the field is a number, or text of a decimal number such as `'12'` or `'-1.5'` (no spaces around it, no hexadecimal), and meets every condition; with `only_integer` text must be digits | `validates('reward', { numericality = { only_integer = true, greater_than = 0 } })` |
+| `comparison`, with the keys of the comparisons of `numericality` | the field compares so with another column (named by a string), with what a function returns, or with a value; date and time columns compare as times, and the `created_at` and `updated_at` of a record that is not saved yet count as the current time; another `nil` on either side fails | `validates('expires_at', { comparison = { greater_than = 'created_at' }, allow_nil = true })` |
+| `inclusion = { ... }` | the field is one of the list | `validates('reward', { inclusion = { 100, 200, 500 } })` |
+| `exclusion = { ... }` | the field is none of the list | `validates('reason', { exclusion = { 'none', 'test' } })` |
+| `format = pattern`, or `{ with = pattern, without = pattern }` | the field, as text, matches the Lua pattern `with` and not the pattern `without`; a pattern matches anywhere unless it starts with `^` and ends with `$`; `nil` fails | `validates('reason', { format = { without = '[<>]' } })` |
+| `uniqueness = true`, or `{ case_sensitive = true }` | no other row holds the same value; case is ignored unless `case_sensitive` is true; `nil` passes | `validates('reason', { uniqueness = true })` |
 
-You can add your own. A validator is a function that calls one of the two functions it is given:
+Every validation takes two more settings. `allow_nil = true` lets a field that is `nil` pass it, and `message` is the text that the callback of `save` gets instead of the generated one. Put them into the table of one validation, or next to the validations to apply them to all of them:
 
 ```lua
-ActiveRecord.Validator:add('at_least', function(record, column, minimum, _options, pass, fail)
-  if isnumber(record[column]) and record[column] >= minimum then
-    pass(record)
-  else
-    fail(record, column, 'at_least')
-  end
-end)
-
-Bounty:validates('reward', { at_least = 0 })
+Bounty:validates('hunter_id', {
+  comparison = { other_than = 'character_id' },
+  allow_nil = true,
+  message = 'A character cannot claim the bounty on itself'
+})
 ```
 
-Know the limits. Validations run in Lua when `save` is called; they are not rules of the database. They run before the defaults of the table apply, so with the validation above a bounty must be given its `reward`. And the methods that write without a record, [`upsert`](#one-row-per-key), [`update_all`](#many-rows-at-once) and their relatives, skip them. What must hold no matter how a row is written belongs into the migration: `null = false`, a foreign key, a unique index.
+A validation or an option with a misspelled name, or a setting of the wrong shape such as `length = 120`, is a Lua error at the `validates` line, so it shows when the model loads and not at the first save.
+
+`uniqueness` asks the database before the row is written. Two saves at the same moment, or on two servers, can both pass it, so it does not keep duplicates out. Only a unique index does that: use `uniqueness` for the message and the index for the guarantee.
+
+You can add your own. A validator is a function that calls one of the two functions it is given. The optional function after it gets the setting of a `validates` call and returns an error text when the setting has the wrong shape:
+
+```lua
+ActiveRecord.Validator:add('multiple_of', function(record, column, step, _options, pass, fail)
+  if isnumber(record[column]) and record[column] % step == 0 then
+    pass(record)
+  else
+    fail(record, column, 'multiple_of')
+  end
+end, function(step)
+  if !isnumber(step) then return 'takes a number' end
+end)
+
+Bounty:validates('reward', { multiple_of = 10 })
+```
+
+Mind the limits. Validations run in Lua when `save` is called; they are not rules of the database. They run before the defaults of the table apply, so with the validations above a bounty must be given its `reward`. And the methods that write without a record, [`upsert`](#one-row-per-key), [`update_all`](#many-rows-at-once) and their relatives, skip them. What must hold no matter how a row is written belongs into the migration: `null = false`, a foreign key, a unique index, or a check constraint.
 
 A model can also define methods that `save` calls along the way: `before_save`, `before_create`, `after_create` and `after_save`, and `restored`, which runs for a record that has been loaded.
+
+### Check constraints
+
+A **check constraint** is a condition that the database tests on every row it writes, whoever writes it. A bounty must never pay a negative reward, not even when `update_all` sets it:
+
+`plugins/bounties/plugin/migrations/20261203120300_add_reward_check_to_bounties.lua`:
+
+```lua
+local AddRewardCheckToBounties = ActiveRecord.Migration.new()
+
+--- Keeps the reward of a bounty from going below zero.
+function AddRewardCheckToBounties:change()
+  add_check_constraint('bounties', 'reward >= 0', { name = 'bounties_reward_not_negative' })
+end
+
+return AddRewardCheckToBounties
+```
+
+The condition is SQL, written as after a `WHERE`, about the columns of the same row. Without a `name` the constraint is named after the table and the condition, the same on every database. A name belongs to one constraint of the whole database, so giving the same name to a constraint on another table is an error. `db:rollback` removes it again, and a table that is created with `create_table` takes its constraints there: `t:check_constraint('reward >= 0')`. If rows that break the rule are already there, the migration fails and the constraint is not added. MySQL enforces check constraints from version 8.0.16 and can remove one from 8.0.19; MariaDB does both from 10.2.1. The two other rules of a column have migration methods of their own: `change_column_null('bounties', 'reason', true)` lets the reason be empty, and `change_column_default('bounties', 'reward', { from = 0, to = 10 })` changes the default reward.
+
+A write that breaks the rule is refused by the database and reaches your code like any failed statement: `save` calls back with `false`, `update_all` and `upsert` call their error function, and a transaction rolls back. The error text names the constraint, in the words of the database: `CHECK constraint failed: bounties_reward_not_negative` on SQLite, `new row for relation "bounties" violates check constraint "bounties_reward_not_negative"` on PostgreSQL. Do not show that text to a player. Check the value in Lua first and tell the player with a phrase of your plugin; the constraint is there for the code that skips that check.
 
 ## One row per key
 
@@ -705,6 +758,18 @@ Both take a function that gets the number of rows, and a second one for a failur
 
 They are fast because they skip everything else: no records are made, no validations run, `updated_at` does not move, and records of those rows that you hold in Lua do not learn of the change. They do not take `limit` or `skip`; a chain that has one raises an error.
 
+`count` belongs to the same family. It counts the rows that the conditions before it match, with one `SELECT COUNT(*)`, and loads none of them:
+
+```lua
+Bounty:where({ character_id = 1, hunter_id = ActiveRecord.null }):count(function(amount)
+  print(amount..' open bounties on character 1')
+end, function(error_text)
+  print('The bounties could not be counted: '..error_text)
+end)
+```
+
+Its function gets a number, 0 when no row matches. It is sent at once, without `load()`, follows the same rules as `update_all` (no `limit` or `skip`, an `order` is left out) and, without a `where`, counts every row of the table.
+
 > [!WARNING]
 > Without a `where` in front, `delete_all` deletes every row of the table and `update_all` changes every row.
 
@@ -748,9 +813,9 @@ function Bounties:raise(bounty, character_id, amount, callback)
 end
 ```
 
-`Bounty:transaction` runs the function you give it. Every statement that the function issues, here two saves and the query and insert of `find_or_create_by`, belongs to the transaction. When the function ends, the transaction commits. If one of the statements failed, it rolls back instead: the statements after the failed one are not even sent, and what the earlier ones did is undone.
+`Bounty:transaction` runs the function you give it. Every statement that the function issues, here two saves and the query and insert of `find_or_create_by`, belongs to the transaction. When the function ends, the transaction commits. If one of the statements failed, it rolls back instead: the statements after the failed one are not even sent, and what the earlier ones did is undone. A `save` that is refused, for example by a validation, and an error raised in the callback of a statement count as failures too.
 
-The function attaches what should happen for either outcome to the `transaction` object it is given. `after_commit` functions run once everything is written. `after_rollback` functions run when nothing is, with the error text. Tell a player that it worked in `after_commit` and nowhere else.
+The function attaches what should happen for either outcome to the `transaction` object it is given. `after_commit` functions run once everything is written. `after_rollback` functions run when nothing is, with the error text. There is one rare exception: when the connection is lost during the commit itself and the database cannot be asked what became of it, the transaction is reported as rolled back although the database may have kept it, and the console names the rows concerned. Tell a player that it worked in `after_commit` and nowhere else.
 
 The order inside `raise` is deliberate:
 
@@ -766,7 +831,7 @@ The order inside `raise` is deliberate:
 
 **What a rollback does not undo.** The database goes back; your Lua values do not. A record that was inserted in the transaction loses its `id` again and one that was destroyed can be saved again, but a field you changed keeps its new value. That is why `raise` subtracts the amount again in `after_rollback`.
 
-**What does not cause a rollback.** A `save` that fails its validation sends no statement, so the transaction does not notice and commits the rest. An error raised inside the callback of a statement is printed and the transaction commits as well. Check what must be valid before you open the transaction. To abandon a transaction on purpose, raise an error with `error()` in the transaction function itself: it is printed, the transaction rolls back, and the `after_rollback` functions that were attached before that line run.
+**What causes a rollback.** A statement that fails, a `save` that is refused before anything is sent (its validation fails, or the record was destroyed), and an error raised in the transaction function or in the callback of one of its statements, which is printed. The `save` that was refused still gets `false` and the reason in its own callback. To abandon a transaction on purpose, raise an error with `error()` in the transaction function itself: it is printed, the transaction rolls back, and the `after_rollback` functions that were attached before that line run.
 
 `Bounty:transaction` returns `true` when it has committed, or `false` and the error text. You rarely need that, and you should not rely on it in a function that others call: a transaction opened inside another one joins it, its outcome is that of the outer one, and it is only known when the outer one ends. The two callbacks are right in both cases. `ActiveRecord.transaction(function(transaction) ... end)` is the same thing without a model in front; which model you call it on makes no difference.
 
@@ -776,9 +841,9 @@ Queries fail: the database is restarting, a foreign key refuses a row, a conditi
 
 | You called | A failure reaches you through |
 |---|---|
-| a query with `expect`, `get` or `rescue` | the function given to `on_error`, which is added before `fetch()`; without it none of your functions is called |
+| a query with `expect`, `get` or `rescue` | the function given to `on_error`, which is added before `load()`; without it none of your functions is called |
 | `save`, `destroy` | the callback: `false` and the error text |
-| `update_all`, `delete_all`, `upsert`, `find_or_create_by` | the last argument, a function that gets the error text |
+| `update_all`, `delete_all`, `count`, `upsert`, `find_or_create_by` | the last argument, a function that gets the error text |
 | a statement inside a transaction | the `after_rollback` functions of the transaction |
 
 ```lua
@@ -786,14 +851,14 @@ Bounty:where('character_id', 1):get(function(bounties)
   print(#bounties..' bounties')
 end):on_error(function(error_text)
   print('The bounties could not be loaded: '..error_text)
-end):fetch()
+end):load()
 ```
 
 The middle of that table is the trap. A query without `on_error` that fails calls nothing. Whatever was waiting for its result, a player in a menu, a function with a callback, waits forever. Add `on_error` wherever someone is waiting for the answer.
 
 The error text is the one the database wrote, so it differs from database to database. Show it to an admin or print it; do not make decisions by searching in it.
 
-An error raised by your own code inside a callback is printed as a callback error and does not stop the server. The rest of that callback does not run.
+An error raised by your own code inside a callback is printed as a callback error and does not stop the server. The rest of that callback does not run. Inside a transaction it also rolls the transaction back.
 
 ## Loading when the server starts
 
@@ -806,7 +871,7 @@ function Bounties:LoadData()
     self.open = bounties
   end):on_error(function(error_text)
     Flux.abort_data_load('the bounties could not be loaded: '..error_text)
-  end):fetch()
+  end):load()
 end
 ```
 
@@ -831,13 +896,12 @@ From here on `Bounties.open` is a copy, and keeping it right is the job of the p
 So that you do not look for these:
 
 - **Relations are never loaded behind your back.** Reading a relation that was not preloaded gives `nil`. There is no query hidden in a field access.
-- **There is no method for counting, summing or joining tables.** To count, load the rows and use `#`, or keep a number in a column. A condition with OR is written as one SQL condition: `where('reward >= ? OR reason = ?', 500, 'Graffiti')`.
+- **There is no method for summing or joining tables.** `count` counts rows; to add up a column, load the rows and add them in Lua, or keep the total in a column. A condition with OR is written as one SQL condition: `where('reward >= ? OR reason = ?', 500, 'Graffiti')`.
 - **A record is not refreshed.** It holds what the row held when it was loaded plus what you changed, and it does not notice that `update_all`, another record or another server has written to the row since. `save` also ignores fields that are not columns.
 - **A relation is found by `<model>_id` and nothing else.** A second reference to the same table, like `hunter_id`, is a plain column.
 - **`destroy` deletes one row.** Dependent rows are the business of the foreign keys.
 - **A rollback restores the database, not your Lua values**, apart from the `id` and the loaded state of the records the transaction saved or destroyed.
 - **Validations are not enforced by the database** and are skipped by `upsert`, `insert`, `update_all` and `delete_all`.
-- **A failed validation or an error in a statement callback does not roll a transaction back.**
 
 ## Differences between the databases
 
@@ -857,11 +921,11 @@ The date and time texts differ, so never compare or cut them yourself. `time_fro
 ## Common mistakes
 
 1. **Using a result after the call instead of inside the callback.** It works on SQLite and fails on a database server. See [Results arrive in a callback](#results-arrive-in-a-callback).
-2. **Forgetting `fetch()`.** A chain that ends in `expect` or `get` does nothing until it is sent. No error tells you.
+2. **Forgetting `load()`.** A chain that ends in `expect` or `get` does nothing until it is sent. No error tells you.
 3. **Reading `record.id` right after `save()`.** It is there in the callback of `save`.
 4. **Reading a relation that was not preloaded.** It is `nil`, and `ipairs(nil)` is an error. See [Relations and preload](#relations-and-preload).
 5. **Preloading rows onto a long-lived record that other code changes.** The child keeps its old values, and whoever reads it gets them. See [A loaded relation is saved with its parent](#a-loaded-relation-is-saved-with-its-parent).
-6. **Putting `nil` into a condition map.** The condition disappears and the query matches more. Use `ActiveRecord.null` for "is empty" and check ids first. See [NULL and ActiveRecord.null](#null-and-activerecordnull).
+6. **Putting `nil` into a condition map.** The condition disappears and the query matches more; only a map left with no condition at all raises an error. Use `ActiveRecord.null` for "is empty" and check ids first. See [NULL and ActiveRecord.null](#null-and-activerecordnull).
 7. **Writing the direction of `order` in capitals.** `order('reward', 'DESC')` does not sort at all. Write `'desc'`.
 8. **Sorting after `all()`.** `all()` already orders by id, so `Bounty:all():order('reward', 'desc')` is still ordered by id. Start with `Bounty:order('reward', 'desc')`.
 9. **Editing a migration that has run.** The table does not change. Write a new migration. See [Change a table later](#change-a-table-later).
@@ -878,6 +942,7 @@ The date and time texts differ, so never compare or cut them yourself. `time_fro
 | Create a table | `create_table('bounties', function(t) ... end)` in the `change` function of a migration |
 | Add a column | `add_column('bounties', 'expires_at', 'datetime')` in a new migration |
 | Add a unique index | `add_index('bounty_pledges', { 'bounty_id', 'character_id' }, { unique = true })` |
+| Add a check constraint | `add_check_constraint('bounties', 'reward >= 0', { name = 'bounties_reward_not_negative' })`, or `t:check_constraint('reward >= 0')` in `create_table` |
 | Run the migrations | restart the server, or `fpkg db:migrate` in the schema folder |
 | See what has run | `fpkg db:migrate:status`, or `flux db:migrate:status` in the server console |
 | Revert the newest migration | `fpkg db:rollback`; `fpkg db:migrate:redo` to run it again as well |
@@ -885,20 +950,23 @@ The date and time texts differ, so never compare or cut them yourself. `time_fro
 | Make a record | `local bounty = Bounty.new()` |
 | Insert or update it | `bounty:save(function(success, error_text) ... end)` |
 | Delete it | `bounty:destroy(function(success, error_text) ... end)` |
-| Find by id | `Bounty:find(id):expect(function(bounty) ... end):fetch()` |
-| Find one by a column | `Bounty:find_by('reason', text):expect(function(bounty) ... end):fetch()` |
-| Find many | `Bounty:where('character_id', id):get(function(bounties) ... end):fetch()` |
+| Find by id | `Bounty:find(id):expect(function(bounty) ... end):load()` |
+| Find one by a column | `Bounty:find_by('reason', text):expect(function(bounty) ... end):load()` |
+| The same with the finder of the column | `Bounty:find_by_reason(text, function(bounty) ... end):load()`; there once the server has read the table |
+| Find many | `Bounty:where('character_id', id):get(function(bounties) ... end):load()` |
+| Count rows | `Bounty:where(...):count(function(amount) ... end, on_error)`, without `load()` |
 | Find one or get a new record | `Bounty:where(...):expect(function(bounty) ... end):rescue(function(new_bounty) ... end)`; `rescue` sends the query itself |
 | Condition with SQL | `where('reward >= ?', 100)` |
 | Condition on several columns | `where({ character_id = id, hunter_id = ActiveRecord.null })` |
 | One of several values | `where({ character_id = { 1, 2 } })` |
 | Column is empty, is not empty | `where('hunter_id', nil)`, `where_not('hunter_id', nil)` |
 | Sort, limit, skip | `order('reward', 'desc')`, `limit(10)`, `skip(10)` |
-| Catch a failed query | `:on_error(function(error_text) ... end)` before `:fetch()` |
+| Catch a failed query | `:on_error(function(error_text) ... end)` before `:load()` |
 | Declare relations | `Bounty:belongs_to 'Character'`, `Bounty:has_many 'bounty_pledges'` |
 | Load relations with a query | `:preload('bounty_pledges', 'character')`, nested `:preload({ bounty_pledges = { 'character' } })` |
 | Load relations of a record | `bounty:load_relations('bounty_pledges', function() ... end)` |
-| Validate | `Bounty:validates('reason', { presence = true })` |
+| Validate | `Bounty:validates('reason', { presence = true, length = { maximum = 120 } })` |
+| Replace the error text of a validation | `Bounty:validates('reward', { numericality = { greater_than = 0 }, message = 'Invalid reward' })` |
 | Insert or update by a unique index | `BountyPledge:upsert(values, { unique_by = { 'bounty_id', 'character_id' } }, on_done, on_error)` |
 | Find a record or create it | `BountyPledge:find_or_create_by(values, function(pledge) ... end, on_error)` |
 | Change many rows | `Bounty:where(...):update_all({ hunter_id = 3 }, function(count) ... end, on_error)` |
